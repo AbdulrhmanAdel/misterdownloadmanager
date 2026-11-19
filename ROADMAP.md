@@ -569,6 +569,9 @@ Bug fixes from the first days of 0.5.0, a Safari extension, and more file types.
 
 These ship in the next version.
 
+- ✅ Small windows (About, Tell a friend, Speed Limiter settings, Keys and the others) are exactly
+  as large as their content at every display scale and interface size, with no scroll bars over
+  their buttons ([#1495](https://github.com/anefzaoui/misterdownloadmanager/issues/1495))
 - ✅ Chinese text from a font collection (macOS's Songti) is drawn with its regular face, not its
   first one, Songti SC Black ([#1483](https://github.com/anefzaoui/misterdownloadmanager/issues/1483))
 - ✅ The browser extension remembers paired servers and switches between them and this computer
@@ -598,6 +601,11 @@ These ship in the next version.
   anew after setting the earlier recording aside as `<name> (recording 1).ts`, where it used to
   record over it; a new speed limit no longer restarts a recording. Closing MDM while it records
   and the command line still don't save it
+  ([#1450](https://github.com/anefzaoui/misterdownloadmanager/pull/1450))
+- ✅ A live stream being recorded says **Recording...** (and its connection Receiving) as soon as
+  the recorder has opened its file, a few seconds in, instead of "Connecting..." with 0 KB until
+  its first 256 KB block was written (some 15 s at 128 kbit/s, longer at lower bitrates); Stop and
+  save before that block keeps nothing yet and leaves the download stopped to resume
   ([#1450](https://github.com/anefzaoui/misterdownloadmanager/pull/1450))
 - ✅ Download video: a video's own file (Kwai's MP4) is offered and downloaded when its server
   doesn't say it is a video, instead of "No video this can download on that page"; the button's
@@ -1629,6 +1637,11 @@ These ship in the next version.
   page (which Windows files are signed, who reviews and approves, privacy), linked from every
   page's footer, the download page and the README; the privacy policy says what the crash
   report window asks GitHub
+- ✅ The extension's translations match its catalogs again — the shipped Arabic, Bangla, Malay
+  and Chinese texts take the termbase corrections (المستعرض, সব, বিস্তারিত, baris gilir) —
+  and the catalogs carry the extension's **Forget** row again, so regenerating the locale
+  files keeps the popup's forget-a-server button in every language (thanks to
+  [@Seyamalam](https://github.com/Seyamalam))
 
 ## Being worked on
 
