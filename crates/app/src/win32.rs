@@ -6,6 +6,231 @@
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 
+/// Stable identity of the opened object; paths alone do not prove ownership.
+/// Volume, file index and creation time: file indexes are reused (FAT and exFAT derive them
+/// from the directory entry, ReFS does not promise uniqueness), a creation time tells a file
+/// that took the name later from the one recorded. Without all three, no identity.
+pub fn torrent_file_identity(file: &std::fs::File) -> std::io::Result<[u64; 5]> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FILE_ID_INFO, FileBasicInfo, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    // SAFETY: every field of this output structure admits zero.
+    let mut id: FILE_ID_INFO = unsafe { zeroed() };
+    // SAFETY: every field of this output structure admits zero.
+    let mut basic: FILE_BASIC_INFO = unsafe { zeroed() };
+    // SAFETY: the file owns a live handle and info is a writable output structure.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&mut id as *mut FILE_ID_INFO).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the live handle and correctly sized output are valid for FileBasicInfo.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&mut basic as *mut FILE_BASIC_INFO).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    if id.FileId.Identifier == [0; 16] || basic.CreationTime <= 0 || !keeps_file_ids(file) {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    Ok([
+        id.VolumeSerialNumber,
+        u64::from_le_bytes(id.FileId.Identifier[..8].try_into().unwrap()),
+        u64::from_le_bytes(id.FileId.Identifier[8..].try_into().unwrap()),
+        basic.CreationTime as u64,
+        0,
+    ])
+}
+
+/// Whether the file's volume is NTFS or ReFS, where a file's index is its own and a recreated
+/// file gets a new one. FAT and exFAT make the index from the entry's place in its folder and
+/// restore a creation time within about 15 seconds ("tunnelling"), so a file saved under the
+/// same name just after another was deleted looks the same: there, no identity is given, and
+/// the files are never deleted by MDM and a start asks before writing to them.
+fn keeps_file_ids(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    let mut name = [0u16; 32];
+    // SAFETY: the file owns a live handle; `name` is a writable buffer of the length given, and
+    // the other outputs are not asked for.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    let name = String::from_utf16_lossy(&name[..end]);
+    name.eq_ignore_ascii_case("NTFS") || name.eq_ignore_ascii_case("ReFS")
+}
+
+pub fn torrent_file_identity_at(path: &std::path::Path) -> std::io::Result<[u64; 5]> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    torrent_file_identity(&file)
+}
+
+/// Open (or, with `create`, make with `create_new`) the file at `path` for the torrent engine
+/// without following a link at its end: `FILE_FLAG_OPEN_REPARSE_POINT` opens a symbolic link
+/// itself, not what it points to, and one is refused. A folder is refused too.
+pub fn open_torrent_file(path: &std::path::Path, create: bool) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    if create {
+        options.create_new(true);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    let attributes = metadata.file_attributes();
+    if attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+        || (attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && metadata.file_type().is_symlink())
+    {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
+/// Where the opened object really is: the system's final path of the handle, links resolved.
+pub fn torrent_file_path(file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let handle = file.as_raw_handle();
+    let mut buffer = vec![0u16; 1024];
+    loop {
+        // SAFETY: the live handle and a buffer of the length given.
+        let n = unsafe {
+            GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), buffer.len() as u32, 0)
+        } as usize;
+        if n == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if n < buffer.len() {
+            buffer.truncate(n);
+            return Ok(std::ffi::OsString::from_wide(&buffer).into());
+        }
+        buffer.resize(n + 1, 0);
+    }
+}
+
+/// Delete the verified object through its handle, even if the path is replaced. The handle is
+/// opened sharing read, write and delete, so a program that has the file open (the torrent
+/// engine on its way out, an antivirus scanning a file just made, the indexer) does not stop it,
+/// and the name goes at once, as `std::fs::remove_file` does; where the system doesn't know that
+/// way (before Windows 10 1709) the older one is used. A refusal that is only a moment's
+/// contention is tried again a few times.
+pub fn remove_owned_torrent_file(
+    path: &std::path::Path,
+    expected: [u64; 5],
+) -> std::io::Result<bool> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FileDispositionInfo, FileDispositionInfoEx, SetFileInformationByHandle,
+    };
+    let mut last = None;
+    for attempt in 0..4 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(100 * attempt));
+        }
+        let file = match std::fs::OpenOptions::new()
+            .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+        {
+            Ok(file) => file,
+            // Gone already, or a refusal that may pass: look again.
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => {
+                last = Some(e);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if torrent_file_identity(&file)? != expected {
+            return Ok(false);
+        }
+        let handle = file.as_raw_handle();
+        let ex = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE
+                | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+                | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        };
+        // SAFETY: the live handle permits deletion; the structure and its size are the ones
+        // the information class names.
+        if unsafe {
+            SetFileInformationByHandle(
+                handle,
+                FileDispositionInfoEx,
+                (&ex as *const FILE_DISPOSITION_INFO_EX).cast(),
+                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        } != 0
+        {
+            return Ok(true);
+        }
+        let first = std::io::Error::last_os_error();
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: as above, for the older structure.
+        if unsafe {
+            SetFileInformationByHandle(
+                handle,
+                FileDispositionInfo,
+                (&info as *const FILE_DISPOSITION_INFO).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        } != 0
+        {
+            return Ok(true);
+        }
+        let second = std::io::Error::last_os_error();
+        if matches!(second.raw_os_error(), Some(5 | 32))
+            || matches!(first.raw_os_error(), Some(5 | 32))
+        {
+            last = Some(second);
+            continue;
+        }
+        return Err(second);
+    }
+    Err(last.unwrap_or_else(|| std::io::ErrorKind::PermissionDenied.into()))
+}
+
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, ReleaseDC,
@@ -481,6 +706,30 @@ pub fn come_forward(title: &str) -> Option<bool> {
     Some(lift)
 }
 
+/// Whether the window in front (the one the keyboard goes to) is the main window or one of the
+/// dialogs it owns: the user is working in the main window. Not another program's window, nor
+/// a window of ours that stands on its own (a progress window, a dialog opened over the browser).
+pub fn main_in_front() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetForegroundWindow, GetWindow};
+    let Some(main) = find_own_window(crate::MAIN_TITLE) else {
+        return false;
+    };
+    // SAFETY: plain queries; any handle, or none, is accepted.
+    let mut hwnd = unsafe { GetForegroundWindow() };
+    // A dialog's question is owned by the main window too: a short chain.
+    for _ in 0..4 {
+        if hwnd.is_null() {
+            return false;
+        }
+        if hwnd == main {
+            return true;
+        }
+        // SAFETY: as above.
+        hwnd = unsafe { GetWindow(hwnd, GW_OWNER) };
+    }
+    false
+}
+
 /// Whether our window titled `title` exists and is not on the screen: hidden and not minimized
 /// (a window whose owner is minimized counts: Windows hides it with its owner).
 pub fn window_hidden(title: &str) -> bool {
@@ -529,9 +778,10 @@ unsafe fn above_others(hwnd: HWND) {
 /// Give our window titled `title` IDM's modal-dialog frame (WS_EX_DLGMODALFRAME, no sizing
 /// frame: 3 px borders, 26 px caption) and resize it so the client stays `client` points, at
 /// `scale` pixels per point (the display's scaling times any zoom), with the frame measured for
-/// the window's own DPI. `light` dialogs get a light caption.
+/// the window's own DPI. `light` dialogs get a light caption. `owned`: the main window owns it
+/// (see there).
 /// Returns true once applied (call again each frame until it is).
-pub fn dialog_frame(title: &str, client: [f32; 2], light: bool, scale: f32) -> bool {
+pub fn dialog_frame(title: &str, client: [f32; 2], light: bool, scale: f32, owned: bool) -> bool {
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
     let Some(hwnd) = find_own_window(title) else {
@@ -546,8 +796,12 @@ pub fn dialog_frame(title: &str, client: [f32; 2], light: bool, scale: f32) -> b
             &dark as *const i32 as *const c_void,
             size_of::<i32>() as u32,
         );
-        // Owned by the main window, as IDM's dialogs are: no taskbar button, kept above it.
-        if let Some(main) = find_own_window(crate::MAIN_TITLE) {
+        // Owned by the main window, as IDM's dialogs are: no taskbar button, kept above it. Only
+        // when asked for (`owned`): Windows brings an owned window's owner forward with it each
+        // time it is activated (by MDM, or by a click on it), so a dialog over another program
+        // (the browser's duplicate question) brought the main window up from behind it. One on
+        // its own has its own taskbar button.
+        if owned && let Some(main) = find_own_window(crate::MAIN_TITLE) {
             use windows_sys::Win32::UI::WindowsAndMessaging::{GWLP_HWNDPARENT, WS_EX_APPWINDOW};
             SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, main as isize);
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & !WS_EX_APPWINDOW;
@@ -4198,6 +4452,90 @@ pub fn on_a_screen(x: i32, y: i32) -> bool {
     use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
     // SAFETY: a plain query.
     !unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) }.is_null()
+}
+
+/// The monitors in screen pixels (each one's rect and work area, [left, top, right, bottom]),
+/// the primary first.
+pub fn screens() -> Vec<([i32; 4], [i32; 4])> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    };
+    const MONITORINFOF_PRIMARY: u32 = 1;
+    type Found = Vec<(bool, [i32; 4], [i32; 4])>;
+    unsafe extern "system" fn cb(
+        mon: HMONITOR,
+        _dc: HDC,
+        _rc: *mut RECT,
+        lparam: LPARAM,
+    ) -> windows_sys::core::BOOL {
+        let rect = |r: RECT| [r.left, r.top, r.right, r.bottom];
+        // SAFETY: lparam is the Vec below, alive for the enumeration; mi is a writable local.
+        unsafe {
+            let found = &mut *(lparam as *mut Found);
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(mon, &mut mi) != 0 {
+                found.push((
+                    mi.dwFlags & MONITORINFOF_PRIMARY != 0,
+                    rect(mi.rcMonitor),
+                    rect(mi.rcWork),
+                ));
+            }
+        }
+        1
+    }
+    let mut found: Found = Vec::new();
+    // SAFETY: the callback only pushes to `found`, which outlives the call.
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(cb),
+            &mut found as *mut Found as LPARAM,
+        );
+    }
+    // The primary first (a stable sort keeps the others' order).
+    found.sort_by_key(|(primary, ..)| !primary);
+    found.into_iter().map(|(_, r, w)| (r, w)).collect()
+}
+
+/// Our window titled `title`: its rect in screen pixels ([left, top, right, bottom]) and
+/// whether it is visible. None while it is minimized (its rect is then the taskbar's icon's).
+pub fn window_rect(title: &str) -> Option<([i32; 4], bool)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindowVisible};
+    let hwnd = find_own_window(title)?;
+    let mut r: RECT = unsafe { zeroed() };
+    // SAFETY: plain queries about our own window; r is a writable local.
+    let (got, visible, minimized) = unsafe {
+        (
+            GetWindowRect(hwnd, &mut r) != 0,
+            IsWindowVisible(hwnd) != 0,
+            IsIconic(hwnd) != 0,
+        )
+    };
+    (got && !minimized).then_some(([r.left, r.top, r.right, r.bottom], visible))
+}
+
+/// Our window titled `title` moved to screen pixel (x, y), nothing else changed (its size, its
+/// place among the windows, the focus). Moved onto a screen of another scale, Windows gives it
+/// that scale (WM_DPICHANGED), which resizes it.
+pub fn move_window(title: &str, x: i32, y: i32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOOWNERZORDER, SWP_NOSIZE};
+    let Some(hwnd) = find_own_window(title) else {
+        return false;
+    };
+    // SAFETY: our own window, on its thread.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        ) != 0
+    }
 }
 
 /// Whether an assistive technology (a screen reader, a UI Automation client) is listening to
@@ -8056,12 +8394,15 @@ mod classic_text {
             self.faces
                 .entry(file)
                 .or_insert_with(|| {
-                    let path: Vec<u16> = dir
-                        .join(file)
-                        .as_os_str()
-                        .encode_wide()
-                        .chain([0])
-                        .collect();
+                    let full = dir.join(file);
+                    // A .ttc holds a collection: the face egui draws with too (#1483).
+                    let collection = file.to_ascii_lowercase().ends_with(".ttc");
+                    let index = if collection {
+                        crate::theme::font_face_index(&full)
+                    } else {
+                        0
+                    };
+                    let path: Vec<u16> = full.as_os_str().encode_wide().chain([0]).collect();
                     // SAFETY: `path` is NUL-terminated and outlives the calls; plain COM calls.
                     unsafe {
                         let font = factory
@@ -8069,14 +8410,13 @@ mod classic_text {
                             .ok()?;
                         factory
                             .CreateFontFace(
-                                // A .ttc holds a collection: face 0 is its regular face.
-                                if file.to_ascii_lowercase().ends_with(".ttc") {
+                                if collection {
                                     DWRITE_FONT_FACE_TYPE_TRUETYPE_COLLECTION
                                 } else {
                                     DWRITE_FONT_FACE_TYPE_TRUETYPE
                                 },
                                 &[Some(font)],
-                                0,
+                                index,
                                 DWRITE_FONT_SIMULATIONS_NONE,
                             )
                             .ok()
@@ -8398,11 +8738,29 @@ mod open_file_tests {
     }
 }
 
+/// The `(Default)` verb under `HKCR\<class>\shell`, when a file manager registers its own verb
+/// name (such as `OpenInOneCommander`) instead of `open`: `AssocQueryStringW` with `verb = None`
+/// looks up `open` rather than `shell`'s `(Default)` value. The value may list several verbs,
+/// comma-separated, in order: the first is the default.
+fn default_shell_verb(class: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::HKEY_CLASSES_ROOT;
+    reg_string_in(HKEY_CLASSES_ROOT, &format!(r"{class}\shell"), "")
+        .as_deref()
+        .and_then(first_verb)
+}
+
+/// The first verb of a `shell` key's `(Default)` value, which may list several (`a, b`).
+fn first_verb(value: &str) -> Option<String> {
+    let first = value.split(',').next().unwrap_or("").trim();
+    (!first.is_empty()).then(|| first.to_owned())
+}
+
 /// The program Windows runs to open folders, when that isn't Explorer (a file manager such as
-/// Directory Opus set up to replace it, #446); None for Explorer, or when Windows doesn't say.
+/// Directory Opus or One Commander set up to replace it, #446, #1335); None for Explorer, or
+/// when Windows doesn't say.
 pub fn folder_opener() -> Option<String> {
     use windows_sys::Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW};
-    other_folder_opener(|class, verb| {
+    other_folder_opener(default_shell_verb, |class, verb| {
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
         let class = wide(class);
         let verb = verb.map(wide);
@@ -8427,20 +8785,28 @@ pub fn folder_opener() -> Option<String> {
     })
 }
 
-/// Who opens a folder, asked of `executable_for(class, verb)` as the shell reads it: a folder is
-/// a `Directory` first (where a replacement registers its verb, as the default or as `open`),
-/// then a `Folder` (where Windows registers Explorer). An installed program's other verbs there
-/// ("Open with Code") are not the default and aren't asked for.
+/// Who opens a folder, asked of `default_verb_for(class)` and `executable_for(class, verb)` as
+/// the shell reads it: a folder is a `Directory` first (where a replacement registers its verb,
+/// as `shell`'s `(Default)` verb, as the default query, or as `open`), then a `Folder` (where
+/// Windows registers Explorer, or another manager sets `Folder\shell`'s `(Default)`). An installed
+/// program's other verbs there ("Open with Code") are not the default and aren't asked for.
 fn other_folder_opener(
+    default_verb_for: impl Fn(&str) -> Option<String>,
     executable_for: impl Fn(&str, Option<&str>) -> Option<String>,
 ) -> Option<String> {
-    let opener = [
-        ("Directory", None),
-        ("Directory", Some("open")),
-        ("Folder", None),
-    ]
-    .into_iter()
-    .find_map(|(class, verb)| executable_for(class, verb))?;
+    let dir_default = default_verb_for("Directory");
+    let folder_default = default_verb_for("Folder");
+    let candidates = [
+        dir_default.as_deref().map(|v| ("Directory", Some(v))),
+        Some(("Directory", None)),
+        Some(("Directory", Some("open"))),
+        folder_default.as_deref().map(|v| ("Folder", Some(v))),
+        Some(("Folder", None)),
+    ];
+    let opener = candidates
+        .into_iter()
+        .flatten()
+        .find_map(|(class, verb)| executable_for(class, verb))?;
     let name = opener.rsplit(['\\', '/']).next().unwrap_or(&opener);
     (!name.is_empty() && !name.eq_ignore_ascii_case("explorer.exe")).then_some(opener)
 }
@@ -8451,13 +8817,15 @@ mod folder_opener_tests {
 
     const EXPLORER: &str = r"C:\Windows\Explorer.exe";
     const OPUS: &str = r"C:\Program Files\GPSoftware\Directory Opus\dopusrt.exe";
+    const ONE_COMMANDER: &str =
+        r"C:\Users\example\scoop\apps\onecommander\current\OneCommander.exe";
 
     /// #446: as Windows is shipped (what `reg query` shows on a clean system), Explorer it is.
     #[test]
     fn explorer_as_shipped_is_no_other_opener() {
         let shipped =
             |c: &str, v: Option<&str>| (c == "Folder" && v.is_none()).then(|| EXPLORER.to_owned());
-        assert_eq!(other_folder_opener(shipped), None);
+        assert_eq!(other_folder_opener(|_| None, shipped), None);
     }
 
     /// A replacement's default verb on `Directory` wins over Explorer on `Folder`.
@@ -8468,7 +8836,62 @@ mod folder_opener_tests {
             ("Folder", None) => Some(EXPLORER.to_owned()),
             _ => None,
         };
-        assert_eq!(other_folder_opener(opus).as_deref(), Some(OPUS));
+        assert_eq!(other_folder_opener(|_| None, opus).as_deref(), Some(OPUS));
+    }
+
+    /// A `shell` key's `(Default)` may list verbs in order; the first is the default.
+    #[test]
+    fn the_first_listed_verb_is_the_default() {
+        use super::first_verb;
+        assert_eq!(
+            first_verb("OpenInOneCommander").as_deref(),
+            Some("OpenInOneCommander")
+        );
+        assert_eq!(
+            first_verb(" OpenInOneCommander , open").as_deref(),
+            Some("OpenInOneCommander")
+        );
+        assert_eq!(first_verb("  "), None);
+        assert_eq!(first_verb(",open"), None);
+    }
+
+    /// #1335: a replacement registering a custom `(Default)` verb under `Directory\shell` (such
+    /// as `OpenInOneCommander`), or `Folder\shell`, where `AssocQueryStringW(..., None)` returns
+    /// no association.
+    #[test]
+    fn a_custom_default_verb_in_registry_is_the_opener() {
+        let dir_verb = |c: &str| (c == "Directory").then(|| "OpenInOneCommander".to_owned());
+        let one_commander = |c: &str, v: Option<&str>| match (c, v) {
+            ("Directory", Some("OpenInOneCommander")) => Some(ONE_COMMANDER.to_owned()),
+            ("Folder", Some("open")) => Some(EXPLORER.to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            other_folder_opener(dir_verb, one_commander).as_deref(),
+            Some(ONE_COMMANDER)
+        );
+
+        let folder_verb = |c: &str| (c == "Folder").then(|| "openindopus".to_owned());
+        let opus = |c: &str, v: Option<&str>| match (c, v) {
+            ("Folder", Some("openindopus")) => Some(OPUS.to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            other_folder_opener(folder_verb, opus).as_deref(),
+            Some(OPUS)
+        );
+
+        let custom_explorer = |c: &str, v: Option<&str>| match (c, v) {
+            ("Directory", Some("OpenInExplorer")) => Some(EXPLORER.to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            other_folder_opener(
+                |c| (c == "Directory").then(|| "OpenInExplorer".to_owned()),
+                custom_explorer
+            ),
+            None
+        );
     }
 
     /// One that replaces `Directory`'s `open` verb, or `Folder`'s own.
@@ -8480,14 +8903,14 @@ mod folder_opener_tests {
             _ => None,
         };
         assert_eq!(
-            other_folder_opener(open).as_deref(),
+            other_folder_opener(|_| None, open).as_deref(),
             Some(r"C:\Apps\files.exe")
         );
         let folder = |c: &str, v: Option<&str>| {
             (c == "Folder" && v.is_none()).then(|| r"C:\Apps\tc.exe".to_owned())
         };
         assert_eq!(
-            other_folder_opener(folder).as_deref(),
+            other_folder_opener(|_| None, folder).as_deref(),
             Some(r"C:\Apps\tc.exe")
         );
     }
@@ -8496,8 +8919,8 @@ mod folder_opener_tests {
     #[test]
     fn explorer_any_case_or_no_answer_is_no_other_opener() {
         let upper = |_: &str, _: Option<&str>| Some(r"C:\WINDOWS\EXPLORER.EXE".to_owned());
-        assert_eq!(other_folder_opener(upper), None);
-        assert_eq!(other_folder_opener(|_, _| None), None);
+        assert_eq!(other_folder_opener(|_| None, upper), None);
+        assert_eq!(other_folder_opener(|_| None, |_, _| None), None);
     }
 }
 

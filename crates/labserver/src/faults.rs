@@ -54,11 +54,22 @@ pub struct Faults {
     /// (`html`'s, with `html_type` and `html_cd`): a link that leads to a waiting page once
     /// the download is resumed (#701).
     pub html_after: Option<u64>,
+    /// With `html` or `html_after`: what comes instead of the waiting page (#1460): `challenge`
+    /// (a bot check's script page, `<html><script>…`, as text/html, a one-time link's host's
+    /// answer to a second request), `json` (a JSON error, as `application/json`) or `text` (a
+    /// line of text, as `text/plain`); `html_type` still sets the type.
+    pub html_body: Option<String>,
+    /// With `html` or `html_after`: the page without a `Content-Length`, chunked (#1460).
+    #[serde(deserialize_with = "flag_opt")]
+    pub html_chunked: Option<bool>,
     /// ETag / Last-Modified change every N requests (resume validation).
     pub etag_change_every: Option<u64>,
     /// ETag style: `weak` (W/"…"), `per-request` (a new strong ETag on every answer, same file,
     /// same Last-Modified — CDN nodes), `none`. Default: one strong ETag.
     pub etag: Option<String>,
+    /// The server (of a file host's several) whose copy is served: its own ETag and a
+    /// Last-Modified N × 12 s later, the same bytes (Rapidgator's servers).
+    pub node: Option<u64>,
     /// Delay before sending response headers, ms.
     pub latency_ms: Option<u64>,
     /// Delay before answering a request that asks for a range, ms (on top of `latency_ms`): the
@@ -86,6 +97,12 @@ pub struct Faults {
     /// the headers every current browser sends with a navigation (`Sec-Fetch-Mode`).
     #[serde(deserialize_with = "flag_opt")]
     pub browser_only: Option<bool>,
+    /// A bot check that refuses whatever claims to be a browser (a `User-Agent` with
+    /// `Mozilla/`), on any connection, the browser-like one too, and lets programs that say
+    /// what they are through (SourceForge's, #1422): 403 with Cloudflare's
+    /// `cf-mitigated: challenge` and a challenge page, as `browser_only`'s.
+    #[serde(deserialize_with = "flag_opt")]
+    pub refuse_browsers: Option<bool>,
     /// The same check answering this status instead, empty, with `Retry-After: 0` (FileHippo's
     /// 412 to whatever isn't a browser, #630, #668).
     pub refuse_programs: Option<u16>,
@@ -128,8 +145,11 @@ impl Faults {
             html_type: over.html_type.clone().or(self.html_type.clone()),
             html_cd: over.html_cd.or(self.html_cd),
             html_after: over.html_after.or(self.html_after),
+            html_body: over.html_body.clone().or(self.html_body.clone()),
+            html_chunked: over.html_chunked.or(self.html_chunked),
             etag_change_every: over.etag_change_every.or(self.etag_change_every),
             etag: over.etag.clone().or(self.etag.clone()),
+            node: over.node.or(self.node),
             latency_ms: over.latency_ms.or(self.latency_ms),
             range_latency_ms: over.range_latency_ms.or(self.range_latency_ms),
             range_rate: over.range_rate.or(self.range_rate),
@@ -137,6 +157,7 @@ impl Faults {
             refuse_agent: over.refuse_agent.clone().or(self.refuse_agent.clone()),
             refuse: over.refuse.or(self.refuse),
             browser_only: over.browser_only.or(self.browser_only),
+            refuse_browsers: over.refuse_browsers.or(self.refuse_browsers),
             refuse_programs: over.refuse_programs.or(self.refuse_programs),
             refuse_ranges: over.refuse_ranges.or(self.refuse_ranges),
             require_referer: over
@@ -213,14 +234,20 @@ mod tests {
 
     #[test]
     fn flags_and_refusals() {
-        let f = Faults::parse("once=1&html=0&no_range=true&require_cookie=sid=1&browser_only=1")
-            .unwrap();
+        let f = Faults::parse(
+            "once=1&html=0&no_range=true&require_cookie=sid=1&browser_only=1&refuse_browsers=1",
+        )
+        .unwrap();
         let page = Faults::parse("html_type=none&html_cd=1&html_after=2").unwrap();
+        let stub = Faults::parse("html_body=json&html_chunked=1").unwrap();
+        assert_eq!(stub.html_body.as_deref(), Some("json"));
+        assert_eq!(stub.html_chunked, Some(true));
         assert_eq!(page.html_type.as_deref(), Some("none"));
         assert_eq!(page.html_cd, Some(true));
         assert_eq!(page.html_after, Some(2));
         assert_eq!(f.once, Some(true));
         assert_eq!(f.browser_only, Some(true));
+        assert_eq!(f.refuse_browsers, Some(true));
         assert_eq!(f.html, Some(false));
         assert_eq!(f.no_range, Some(true));
         assert_eq!(f.require_cookie.as_deref(), Some("sid=1"));
