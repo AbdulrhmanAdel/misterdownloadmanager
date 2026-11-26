@@ -9784,7 +9784,7 @@ impl App {
             let renaming = self.apply_deferred_rename(*id);
             // Finished behind its Download File Info: the dialog's answer (extract or not, and
             // where) isn't in yet; adopt_early offers its archive once it is.
-            let behind = self.file_info.as_ref().and_then(|f| f.early) == Some(*id);
+            let behind = self.file_infos.iter().any(|f| f.early == Some(*id));
             if !renaming && !behind {
                 // Its archive, when it is to be extracted and its last volume is in (#37).
                 self.extracts.finished(*id, &self.items, &self.settings);
