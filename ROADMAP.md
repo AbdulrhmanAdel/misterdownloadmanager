@@ -569,6 +569,17 @@ Bug fixes from the first days of 0.5.0, a Safari extension, and more file types.
 
 These ship in the next version.
 
+- ✅ macOS crash and freeze reports: the release's symbols are found (by the program's name, or
+  by its id when the report has no name for it) and carry unwinding tables and inlined calls, so
+  no frame is skipped; a freeze says how much the window's thread ran and how many pages MDM read
+  from disk meanwhile ([#1515](https://github.com/anefzaoui/misterdownloadmanager/issues/1515))
+- ✅ Alt+click on a link behind a site's bot check (Cloudflare's "Just a moment...") opens it in
+  the tab, so the browser passes the check and keeps the file: Chromium browsers and Safari saved
+  the check's page instead ([#1494](https://github.com/anefzaoui/misterdownloadmanager/issues/1494))
+- ✅ The browser-like connection's `sec-ch-ua` names the browser's own version when it is newer
+  than the newest profile MDM has, its request's priority and Accept-Encoding are Chrome's, and
+  the User-Agent goes once
+  ([#1494](https://github.com/anefzaoui/misterdownloadmanager/issues/1494))
 - ✅ Small windows (About, Tell a friend, Speed Limiter settings, Keys and the others) are exactly
   as large as their content at every display scale and interface size, with no scroll bars over
   their buttons ([#1495](https://github.com/anefzaoui/misterdownloadmanager/issues/1495))
@@ -607,6 +618,10 @@ These ship in the next version.
   its first 256 KB block was written (some 15 s at 128 kbit/s, longer at lower bitrates); Stop and
   save before that block keeps nothing yet and leaves the download stopped to resume
   ([#1450](https://github.com/anefzaoui/misterdownloadmanager/pull/1450))
+- ✅ Tests: the live recording checks that failed now and then (most runs on Linux) wait until
+  enough is recorded for what they check, instead of saving at the first block: a recording that
+  short is within the second an MP4 may lose and still count as whole, so whether the MP4 was
+  judged short depended on when the save came
 - ✅ Download video: a video's own file (Kwai's MP4) is offered and downloaded when its server
   doesn't say it is a video, instead of "No video this can download on that page"; the button's
   click downloads such a file at once
@@ -1642,6 +1657,22 @@ These ship in the next version.
   and the catalogs carry the extension's **Forget** row again, so regenerating the locale
   files keeps the popup's forget-a-server button in every language (thanks to
   [@Seyamalam](https://github.com/Seyamalam))
+- ✅ CI keeps the extension's locale files equal to the catalogs' output: a text added to
+  English's messages.json without a translate.py run, or a catalog fix left unregenerated,
+  fails the browser-extension job (thanks to [@Seyamalam](https://github.com/Seyamalam))
+- ✅ How a change is verified, written down: a `verify` skill (`.claude/skills/verify`) for
+  running a change for real before it's merged, and REVIEW.md, what to check by what a pull
+  request touches; every pull request says what was verified and what wasn't
+- ✅ Screen readers name the buttons a glyph or a shared word hid: "+" is "Add category",
+  "..." is "Browse", Options' two "Edit..." buttons take their captions ("Customize MDM
+  menu items in context menu of browsers", "Customize MDM Download panels in browsers"),
+  and the remembered folder field is "Category folder", not the checkbox's caption
+  ([#1407](https://github.com/anefzaoui/misterdownloadmanager/issues/1407); thanks to
+  [@Seyamalam](https://github.com/Seyamalam))
+- ✅ Tests: the video checks of an address that expires while downloading (a stream's, and DASH
+  pieces') no longer fail now and then on a busy computer: the test server times such a link from
+  its first request, not from the look-up that gave it, so a slow start can't kill it before the
+  download has asked for it
 
 ## Being worked on
 
@@ -1673,8 +1704,14 @@ These ship in a later version, when they're ready.
   without Download File Info still wait for it (follows
   [#743](https://github.com/anefzaoui/misterdownloadmanager/issues/743))
 - 🔍 A site's bot check refusing MDM's request (testfile.org, a Cloudflare challenge): the
-  message now says so ([#376](https://github.com/anefzaoui/misterdownloadmanager/issues/376)); a
-  way to hand the download back to the browser is still to decide
+  message now says so ([#376](https://github.com/anefzaoui/misterdownloadmanager/issues/376)), and
+  Alt+click on the link leaves it to the browser, which passes the check
+  ([#1494](https://github.com/anefzaoui/misterdownloadmanager/issues/1494)); a way to hand back a
+  download that wasn't started from a link (a pasted address) is still to decide
+- 🔍 The browser-like connection's handshake is Chrome 149's, the newest its library has
+  released; Chrome 150 and later add signature algorithms and an extension to theirs, which come
+  with the library's next release
+  ([#1494](https://github.com/anefzaoui/misterdownloadmanager/issues/1494))
 - 🔍 The window not answering for up to half a minute just after the computer wakes, while MDM
   waits in the notification area ([#574](https://github.com/anefzaoui/misterdownloadmanager/issues/574),
   [#613](https://github.com/anefzaoui/misterdownloadmanager/issues/613),

@@ -777,7 +777,7 @@ impl OptionsDialog {
         // Adding browsers and the browser menu editor are the extension's settings (M8): shown as
         // IDM has them, not yet available.
         let off = |ui: &mut Ui, rc: Rect, label: &str| {
-            winui::button_light(ui, rc, label, ButtonKind::Disabled, false);
+            winui::button_light(ui, rc, label, ButtonKind::Disabled, false)
         };
         // Both as wide as their labels in this language (#192), within the group box.
         let [test_at, add_at] = winui::button_row(
@@ -847,7 +847,8 @@ impl OptionsDialog {
             winui::full_on_hover(ui, rect, ("general-right", 419), label);
         }
         // i18n: verb: edit the item
-        off(ui, r(o, 289.0, 406.0, 103.0, 21.0), "Edit...");
+        let menu_edit = off(ui, r(o, 289.0, 406.0, 103.0, 21.0), "Edit...");
+        winui::name(&menu_edit, label);
         // The download button over videos in the browsers (our own panel, Sub::Panels).
         let label = crate::i18n::t("Customize MDM Download panels in browsers");
         let panels_at = fit_right("Edit...");
@@ -861,16 +862,16 @@ impl OptionsDialog {
         if cut {
             winui::full_on_hover(ui, rect, ("general-right", 452), label);
         }
-        if winui::button_light(
+        let panels_edit = winui::button_light(
             ui,
             r(o, panels_at.0, 438.0, panels_at.1, 21.0),
             // i18n: verb: edit the item
             "Edit...",
             ButtonKind::Normal,
             false,
-        )
-        .clicked()
-        {
+        );
+        winui::name(&panels_edit, label);
+        if panels_edit.clicked() {
             self.sub = Some(Sub::Panels(
                 self.s.video_panel,
                 self.s.video_panel_compact,
@@ -2432,7 +2433,7 @@ impl OptionsDialog {
         );
         let s = &mut self.s;
         // i18n: Options → Archives: group box title
-        group(ui, o, 16.0, 92.0, 392.0, 293.0, "Archives");
+        group(ui, o, 16.0, 92.0, 392.0, 276.0, "Archives");
         winui::checkbox_light(
             ui,
             o + vec2(30.0, 110.0),
@@ -2523,7 +2524,7 @@ impl OptionsDialog {
             ui,
             &p,
             o.x + 30.0,
-            o.y + 264.0,
+            o.y + 250.0,
             &rar,
             ink,
             o.x + 400.0,
@@ -2532,7 +2533,7 @@ impl OptionsDialog {
         let has_hatchzip = self.hatch_zip.is_some();
         winui::checkbox_light(
             ui,
-            o + vec2(30.0, 284.0),
+            o + vec2(30.0, 268.0),
             &mut s.extract_in_place,
             if has_hatchzip {
                 // i18n: Options → Archives check box: HatchZip (a program's name) removes the archive while extracting it, so only the extracted files need disk space
@@ -2543,50 +2544,8 @@ impl OptionsDialog {
             },
             has_hatchzip,
         );
-        // i18n: Options → Archives check box (JDownloader's "Extract to"): the folder below replaces the archive's own
-        let to_tip = if s.extract_in_place {
-            // i18n: Options → Archives, tooltip: extracting in place with HatchZip (a program's name) cannot go elsewhere
-            "Extracting in place always uses the archive's folder."
-        } else {
-            // i18n: Options → Archives, tooltip of the "Extract to" check box
-            "Where the files go: this folder instead of the one the archive is in."
-        };
-        winui::checkbox_light(
-            ui,
-            o + vec2(30.0, 304.0),
-            &mut s.extract_to_custom,
-            "Extract to this folder instead of the archive's:",
-            true,
-        )
-        .on_hover_text(crate::i18n::t(to_tip));
-        let to_on = s.extract_to_custom;
-        winui::edit_light(
-            ui,
-            r(o, 30.0, 326.0, 330.0, 21.0),
-            &mut s.extract_to,
-            to_on,
-            false,
-        );
-        // i18n: Options → Archives: the title of the window, and the tooltip of the button, that pick the folder to extract to
-        let to_title = crate::i18n::t("Choose the folder to extract to");
-        let to_kind = if to_on {
-            ButtonKind::Normal
-        } else {
-            ButtonKind::Disabled
-        };
-        if winui::button_light(ui, r(o, 365.0, 326.0, 27.0, 21.0), "...", to_kind, false)
-            .on_hover_text(to_title)
-            .clicked()
-        {
-            let title = to_title.to_owned();
-            winui::start_pick(ui.ctx(), "options-extract-to", move || {
-                crate::winui::file_dialog(&title).pick_folder()
-            });
-        }
-        if let Some(dir) = winui::picked(ui.ctx(), "options-extract-to") {
-            s.extract_to = dir.display().to_string();
-        }
-        // The passwords tried on an encrypted archive before it is asked (#37).
+        // The passwords tried on an encrypted archive before it is asked (#37; upstream's button,
+        // kept here between the in-place check box and "Extract to").
         let (pw_x, pw_w) = winui::button_row_from_left(
             &p,
             &[("Archive passwords...", 30.0, 150.0)],
@@ -2597,7 +2556,7 @@ impl OptionsDialog {
         // i18n: Options → Archives: button: edit the list of passwords tried on encrypted archives
         if winui::button_light(
             ui,
-            r(o, pw_x, 354.0, pw_w, 21.0),
+            r(o, pw_x, 291.0, pw_w, 21.0),
             "Archive passwords...",
             ButtonKind::Normal,
             false,
@@ -2611,17 +2570,60 @@ impl OptionsDialog {
             text(
                 &p,
                 o.x + pw_x + pw_w + 10.0,
-                o.y + 370.0,
+                o.y + 307.0,
                 // i18n: Options → Archives: beside the Archive passwords button: how many are saved
                 &crate::i18n::tn(saved, "{n} saved", "{n} saved"),
                 LIGHT_DISABLED(),
             );
         }
-        // i18n: Options → Archives: group box title
-        group(ui, o, 16.0, 385.0, 392.0, 128.0, "Link grabber");
+        // i18n: Options → Archives check box (JDownloader's "Extract to"): the folder below replaces the archive's own
+        let to_tip = if s.extract_in_place {
+            // i18n: Options → Archives, tooltip: extracting in place with HatchZip (a program's name) cannot go elsewhere
+            "Extracting in place always uses the archive's folder."
+        } else {
+            // i18n: Options → Archives, tooltip of the "Extract to" check box
+            "Where the files go: this folder instead of the one the archive is in."
+        };
         winui::checkbox_light(
             ui,
-            o + vec2(30.0, 403.0),
+            o + vec2(30.0, 318.0),
+            &mut s.extract_to_custom,
+            "Extract to this folder instead of the archive's:",
+            true,
+        )
+        .on_hover_text(crate::i18n::t(to_tip));
+        let to_on = s.extract_to_custom;
+        winui::edit_light(
+            ui,
+            r(o, 30.0, 340.0, 330.0, 21.0),
+            &mut s.extract_to,
+            to_on,
+            false,
+        );
+        // i18n: Options → Archives: the title of the window, and the tooltip of the button, that pick the folder to extract to
+        let to_title = crate::i18n::t("Choose the folder to extract to");
+        let to_kind = if to_on {
+            ButtonKind::Normal
+        } else {
+            ButtonKind::Disabled
+        };
+        if winui::button_light(ui, r(o, 365.0, 340.0, 27.0, 21.0), "...", to_kind, false)
+            .on_hover_text(to_title)
+            .clicked()
+        {
+            let title = to_title.to_owned();
+            winui::start_pick(ui.ctx(), "options-extract-to", move || {
+                crate::winui::file_dialog(&title).pick_folder()
+            });
+        }
+        if let Some(dir) = winui::picked(ui.ctx(), "options-extract-to") {
+            s.extract_to = dir.display().to_string();
+        }
+        // i18n: Options → Archives: group box title
+        group(ui, o, 16.0, 368.0, 392.0, 132.0, "Link grabber");
+        winui::checkbox_light(
+            ui,
+            o + vec2(30.0, 386.0),
             &mut s.grabber_check,
             // i18n: Options → Archives → Link grabber check box (IDM's Download all links looks every link up)
             "Look links up when they arrive (name, size, online)",
@@ -2629,14 +2631,14 @@ impl OptionsDialog {
         );
         winui::checkbox_light(
             ui,
-            o + vec2(30.0, 427.0),
+            o + vec2(30.0, 410.0),
             &mut s.grabber_hide_pages,
             "Hide web pages",
             true,
         );
         winui::checkbox_light(
             ui,
-            o + vec2(30.0, 451.0),
+            o + vec2(30.0, 434.0),
             &mut s.cnl_on,
             // i18n: Options → Archives → Link grabber check box: Click'n'Load, a link site's button that sends its links to a program on this computer (port 9666, as JDownloader)
             "Accept Click'n'Load from web pages (port 9666)",
@@ -2645,7 +2647,7 @@ impl OptionsDialog {
         winui::paragraph(
             &p,
             o.x + 30.0,
-            o.y + 479.0,
+            o.y + 466.0,
             crate::i18n::t(
                 "Tasks → Link grabber, or the browser's \"Download all links\": a split\narchive's volumes are one package, the other links of a page another.",
             ),
