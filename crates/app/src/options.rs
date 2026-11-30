@@ -16,6 +16,10 @@ use crate::winui::{
     self, ButtonKind, LIGHT_BG, LIGHT_DISABLED, LIGHT_PAGE, LIGHT_TEXT, fill_l as fill, r, text,
 };
 
+// This fork's "Extract to" rows of Options → Archives.
+#[path = "fork_options.rs"]
+mod fork;
+
 pub const DUPLICATE: [&str; 4] = [
     crate::i18n::mark("Show a dialog and ask what to do."),
     crate::i18n::mark("Add the duplicate with a numbered file name"),
@@ -3180,7 +3184,7 @@ impl OptionsDialog {
         );
         let s = &mut self.s;
         // i18n: Options → Archives: group box title
-        group(ui, o, 16.0, 92.0, 392.0, 305.0, "Archives");
+        group(ui, o, 16.0, 92.0, 392.0, 259.0 + fork::EXTRA, "Archives");
         winui::checkbox_light(
             ui,
             o + vec2(30.0, 110.0),
@@ -3318,8 +3322,7 @@ impl OptionsDialog {
                 Some(o.x + 402.0),
             );
         }
-        // The passwords tried on an encrypted archive before it is asked (#37; upstream's button,
-        // kept here between the in-place check box and "Extract to").
+        // The passwords tried on an encrypted archive before it is asked (#37).
         let (pw_x, pw_w) = winui::button_row_from_left(
             &p,
             &[("Archive passwords...", 30.0, 150.0)],
@@ -3408,54 +3411,14 @@ impl OptionsDialog {
                 "opt-passwords-saved",
             );
         }
-        // i18n: Options → Archives check box (JDownloader's "Extract to"): the folder below replaces the archive's own
-        let to_tip = if s.extract_in_place {
-            // i18n: Options → Archives, tooltip: extracting in place with HatchZip (a program's name) cannot go elsewhere
-            "Extracting in place always uses the archive's folder."
-        } else {
-            // i18n: Options → Archives, tooltip of the "Extract to" check box
-            "Where the files go: this folder instead of the one the archive is in."
-        };
-        winui::checkbox_light(
-            ui,
-            o + vec2(30.0, 347.0),
-            &mut s.extract_to_custom,
-            "Extract to this folder instead of the archive's:",
-            true,
-        )
-        .on_hover_text(crate::i18n::t(to_tip));
-        let to_on = s.extract_to_custom;
-        winui::edit_light(
-            ui,
-            r(o, 30.0, 369.0, 330.0, 21.0),
-            &mut s.extract_to,
-            to_on,
-            false,
-        );
-        // i18n: Options → Archives: the title of the window, and the tooltip of the button, that pick the folder to extract to
-        let to_title = crate::i18n::t("Choose the folder to extract to");
-        let to_kind = if to_on {
-            ButtonKind::Normal
-        } else {
-            ButtonKind::Disabled
-        };
-        if winui::button_light(ui, r(o, 365.0, 369.0, 27.0, 21.0), "...", to_kind, false)
-            .on_hover_text(to_title)
-            .clicked()
-        {
-            let title = to_title.to_owned();
-            winui::start_pick(ui.ctx(), "options-extract-to", move || {
-                crate::winui::file_dialog(&title).pick_folder()
-            });
-        }
-        if let Some(dir) = winui::picked(ui.ctx(), "options-extract-to") {
-            s.extract_to = dir.display().to_string();
-        }
+        // This fork's "Extract to" rows (fork_options.rs): what follows moves down by them.
+        fork::extract_to_rows(ui, o, s);
+        let o = o + vec2(0.0, fork::EXTRA);
         // i18n: Options → Archives: group box title
-        group(ui, o, 16.0, 397.0, 392.0, 116.0, "Link grabber");
+        group(ui, o, 16.0, 351.0, 392.0, 116.0, "Link grabber");
         winui::checkbox_light(
             ui,
-            o + vec2(30.0, 413.0),
+            o + vec2(30.0, 367.0),
             &mut s.grabber_check,
             // i18n: Options → Archives → Link grabber check box (IDM's Download all links looks every link up)
             "Look links up when they arrive (name, size, online)",
@@ -3463,20 +3426,20 @@ impl OptionsDialog {
         );
         winui::checkbox_light(
             ui,
-            o + vec2(30.0, 435.0),
+            o + vec2(30.0, 389.0),
             &mut s.grabber_hide_pages,
             "Hide web pages",
             true,
         );
         winui::checkbox_light(
             ui,
-            o + vec2(30.0, 457.0),
+            o + vec2(30.0, 411.0),
             &mut s.cnl_on,
             // i18n: Options → Archives → Link grabber check box: Click'n'Load, a link site's button that sends its links to a program on this computer (port 9666, as JDownloader)
             "Accept Click'n'Load from web pages (port 9666)",
             true,
         );
-        self.folder_row(ui, o, 480.0);
+        self.folder_row(ui, o, 434.0);
     }
 
     /// Archives → Link grabber → "Folders: {depth} levels deep, types: {types}" (#1774): the

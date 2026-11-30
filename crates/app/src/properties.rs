@@ -10,6 +10,10 @@ use crate::dialogs::{Outcome, window};
 use crate::model::{Item, Status};
 use crate::winui::{self, ButtonKind, LIGHT_BG, LIGHT_TEXT, r, text};
 
+// This fork's extract row of File Properties.
+#[path = "fork_properties.rs"]
+mod fork;
+
 /// What OK changes.
 pub struct Changes {
     pub id: u64,
@@ -44,12 +48,8 @@ pub struct Properties {
     route: crate::debrid::Route,
     direct: bool,
     files_requested: bool,
-    /// The extract row: shown for an archive that isn't a torrent, a video or a package's.
-    extract_row: bool,
-    extract_auto: bool,
-    extract_to: String,
-    /// The row as it opened: OK keeps the download's own choice (or Options') when untouched.
-    extract_was: (bool, String),
+    /// "Extract when done" (this fork's, fork_properties.rs).
+    extract: fork::ExtractRow,
     /// Its own request settings as Connection... left them (#1778), kept on OK.
     own: crate::model::OwnRequest,
     /// Connection...'s window while it is open, and the most connections Options allows.
@@ -97,34 +97,11 @@ impl Properties {
             route,
             direct: item.direct,
             files_requested: false,
-            extract_row: item.torrent.is_none()
-                && item.video.is_none()
-                && item.package.is_none()
-                && crate::extractq::archive_name(&item.file_name),
-            extract_auto: item
-                .extract
-                .as_ref()
-                .map_or(settings.extract_auto, |e| e.auto),
-            extract_to: String::new(),
-            extract_was: (false, String::new()),
+            extract: fork::ExtractRow::new(item, settings),
             own: item.own.clone(),
             request: None,
             request_wanted: false,
         }
-        .with_extract(item, settings)
-    }
-
-    /// The extract row's start: the download's own choice (a blank folder there is the
-    /// archive's), else Options → Archives'.
-    fn with_extract(mut self, item: &Item, settings: &crate::settings::Settings) -> Self {
-        let to = match &item.extract {
-            Some(e) => e.to.clone(),
-            None => (settings.extract_to_custom && !settings.extract_to.trim().is_empty())
-                .then(|| PathBuf::from(settings.extract_to.trim())),
-        };
-        self.extract_to = to.map(|p| p.display().to_string()).unwrap_or_default();
-        self.extract_was = (self.extract_auto, self.extract_to.clone());
-        self
     }
 
     pub fn take_files_requested(&mut self) -> bool {
@@ -175,7 +152,7 @@ impl Properties {
             "File Properties",
             [
                 width(ctx),
-                420.0 + phone_height(ctx) + if self.extract_row { 28.0 } else { 0.0 },
+                420.0 + phone_height(ctx) + self.extract.height(),
             ],
             false,
             LIGHT_BG(),
@@ -231,15 +208,7 @@ impl Properties {
                     address,
                     move_to: self.move_to.take(),
                     direct: (self.direct != item.direct).then_some(self.direct),
-                    extract: (self.extract_row
-                        && (self.extract_auto, self.extract_to.clone()) != self.extract_was)
-                        .then(|| {
-                            let to = self.extract_to.trim();
-                            crate::model::ItemExtract {
-                                auto: self.extract_auto,
-                                to: (!to.is_empty()).then(|| PathBuf::from(to)),
-                            }
-                        }),
+                    extract: self.extract.changed(),
                     own: (self.own != item.own).then(|| self.own.clone()),
                 })
             }
@@ -465,44 +434,10 @@ impl Properties {
             true,
             false,
         );
-        // The extract row (an archive's): the window grows by it, what is below moves down.
-        let ey = if self.extract_row { 28.0 } else { 0.0 };
-        if self.extract_row {
-            winui::checkbox_light(
-                ui,
-                o + vec2(11.0, 241.0),
-                &mut self.extract_auto,
-                // i18n: File Properties: a check box, ticked to extract the archive when it has downloaded
-                crate::i18n::t("Extract when done"),
-                true,
-            );
-            let on = self.extract_auto;
-            winui::edit_light(
-                ui,
-                r(o, col, 236.0, w - 10.0 - 34.0 - col, 23.0),
-                &mut self.extract_to,
-                on,
-                false,
-            );
-            // i18n: File Properties: the title of the window, and the tooltip of the button, that pick the folder to extract to
-            let title = crate::i18n::t("Choose the folder to extract to");
-            let kind = if on {
-                ButtonKind::Normal
-            } else {
-                ButtonKind::Disabled
-            };
-            if winui::button_light(ui, r(o, w - 40.0, 236.0, 30.0, 23.0), "...", kind, false)
-                .on_hover_text(title)
-                .clicked()
-            {
-                winui::start_pick(ui.ctx(), "props-extract-to", move || {
-                    crate::winui::file_dialog(title).pick_folder()
-                });
-            }
-            if let Some(dir) = winui::picked(ui.ctx(), "props-extract-to") {
-                self.extract_to = dir.display().to_string();
-            }
-        }
+        // The extract row (this fork's, fork_properties.rs): the window grows by it, what is
+        // below moves down.
+        let ey = self.extract.height();
+        self.extract.draw(ui, o, col, w);
         let o = o + vec2(0.0, ey);
         winui::etched_h(&p, o.x + 11.0, o.y + 233.0, w - 21.0);
         text(

@@ -1251,6 +1251,10 @@ pub(crate) mod phonetorrent;
 #[path = "aria2.rs"]
 pub(crate) mod aria2;
 
+// This fork's commands: Extract when done, and the More Options menu.
+#[path = "fork_app.rs"]
+mod fork;
+
 /// Hidden to the tray, the window's memory is given back 2 s after it hid (its last frames done),
 /// again 2 minutes after it hid (the clock's ticks page some back in, about 5 MB in the first
 /// minute, and the process takes 4 MB more once, about 2 minutes after start), then every
@@ -2698,38 +2702,6 @@ impl App {
 
     /// The downloads a command acts on: those selected, in list order; a right-clicked one
     /// outside the selection alone.
-    /// An archive that hasn't finished: "Extract when done" can still be changed.
-    fn can_toggle_extract(i: &Item) -> bool {
-        i.status != Status::Complete
-            && i.torrent.is_none()
-            && i.video.is_none()
-            && crate::extractq::archive_name(&i.file_name)
-    }
-
-    /// Is "Extract when done" on for every one of these downloads that can change it.
-    fn extract_checked(&self, ids: &[u64]) -> bool {
-        let mut any = false;
-        for i in self
-            .items
-            .iter()
-            .filter(|i| ids.contains(&i.id) && Self::can_toggle_extract(i))
-        {
-            any = true;
-            let on = i.package.as_ref().map_or_else(
-                || {
-                    i.extract
-                        .as_ref()
-                        .map_or(self.settings.extract_auto, |e| e.auto)
-                },
-                |p| p.extract,
-            );
-            if !on {
-                return false;
-            }
-        }
-        any
-    }
-
     fn targets(&self, target: Option<u64>) -> Vec<u64> {
         match target {
             Some(t) if !self.selection.contains(t) => vec![t],
@@ -10190,39 +10162,10 @@ impl App {
                     }
                 }
             }
-            Cmd::ToggleExtract => {
-                let ids = self.targets(target);
-                let on = !self.extract_checked(&ids);
-                let global = (self.settings.extract_to_custom
-                    && !self.settings.extract_to.trim().is_empty())
-                .then(|| PathBuf::from(self.settings.extract_to.trim()));
-                for item in self
-                    .items
-                    .iter_mut()
-                    .filter(|i| ids.contains(&i.id) && Self::can_toggle_extract(i))
-                {
-                    if let Some(p) = item.package.as_mut() {
-                        p.extract = on;
-                    } else {
-                        let to = item
-                            .extract
-                            .as_ref()
-                            .and_then(|e| e.to.clone())
-                            .or_else(|| global.clone());
-                        item.extract = Some(model::ItemExtract { auto: on, to });
-                    }
-                }
-                self.dirty = true;
-            }
-            Cmd::ToggleExtractTo => {
-                self.settings.extract_to_custom = !self.settings.extract_to_custom;
-                self.dirty = true;
-            }
-            Cmd::ArchiveOptions => {
-                self.run(Cmd::Options, None, ctx);
-                self.options = self.options.take().map(|o| o.on_page(10));
-                self.raise_options = true;
-            }
+            // This fork's, in fork_app.rs.
+            Cmd::ToggleExtract => self.toggle_extract(target),
+            Cmd::ToggleExtractTo => self.toggle_extract_to(),
+            Cmd::ArchiveOptions => self.archive_options(ctx),
             Cmd::TestArchive => {
                 // Every chosen archive (a split one once), whatever its size (#1661).
                 for id in self.targets(target) {
@@ -11339,37 +11282,11 @@ impl App {
                 // would make taller than the screen (langpick.rs).
                 I("&Language...", Cmd::ChooseLanguage, true, false),
             ],
+            // More Options: this fork's (fork_app.rs).
+            5 => self.more_options_menu(),
             // IDM's Help menu, ours (D-020): pages of the user guide (docs/); "Video downloads" stands
             // where IDM has "Grabber Help"; "Report a problem" where "Contact IDM Support";
             // Keyboard shortcuts added; no Tip of the Day.
-            // More Options: this fork's commands. "Extract when done" acts on the selected
-            // downloads, as it did in the right-click menu.
-            5 => {
-                let ids = self.targets(None);
-                let can_toggle = self
-                    .items
-                    .iter()
-                    .any(|i| ids.contains(&i.id) && Self::can_toggle_extract(i));
-                vec![
-                    // i18n: More Options menu: check item: unpack the selected archives into their folder when they have downloaded
-                    I(
-                        "&Extract when done",
-                        Cmd::ToggleExtract,
-                        can_toggle,
-                        self.extract_checked(&ids),
-                    ),
-                    Sep,
-                    // i18n: More Options menu: check item: extracted files go to the folder set in Options → Archives instead of the archive's own
-                    I(
-                        "Extract to a &folder of my choice",
-                        Cmd::ToggleExtractTo,
-                        true,
-                        self.settings.extract_to_custom,
-                    ),
-                    // i18n: More Options menu: opens Options on the Archives page (the folder to extract to, and more)
-                    I("Extract &options...", Cmd::ArchiveOptions, true, false),
-                ]
-            }
             _ => vec![
                 I("H&elp contents", Cmd::HelpPage("README.md"), true, false),
                 I(

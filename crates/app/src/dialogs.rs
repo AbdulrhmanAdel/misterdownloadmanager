@@ -12,6 +12,10 @@ use url::Url;
 use crate::model::{self, Category};
 use crate::winui::{self, ButtonKind, r};
 
+// This fork's extract row of Download File Info.
+#[path = "fork_dialogs.rs"]
+mod fork;
+
 pub enum Outcome<T> {
     Open,
     Done(T),
@@ -2168,25 +2172,6 @@ impl FileInfo {
         self.replace.clone().filter(|p| *p == self.dest())
     }
 
-    /// Is the extract row shown: Save As names an archive.
-    fn extract_row(&self) -> bool {
-        crate::extractq::archive_name(
-            &Path::new(&self.save_as)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        )
-    }
-
-    /// The choice made in the extract row, when it was shown.
-    pub fn extraction(&self) -> Option<crate::model::ItemExtract> {
-        let to = self.extract_to.trim();
-        self.extract_row().then(|| crate::model::ItemExtract {
-            auto: self.extract_auto,
-            to: (!to.is_empty()).then(|| PathBuf::from(to)),
-        })
-    }
-
     /// "Remember this path for … category": the category and the folder to keep for it.
     pub fn remembered(&self) -> Option<(Category, String)> {
         self.remember.then(|| {
@@ -2507,8 +2492,8 @@ impl FileInfo {
         // The "Download through" line (#44) takes a row of its own while an account takes the
         // address: the window grows by it.
         let dy = if self.through.is_some() { 26.0 } else { 0.0 };
-        // The extract row (an archive's): the window grows by it, what is below moves down.
-        let ey = if self.extract_row() { 28.0 } else { 0.0 };
+        // The extract row (this fork's, fork_dialogs.rs): the window grows by it.
+        let ey = self.extract_row_height();
         let dy = dy + ey;
         // Preview has 92 px for its label in this language (#192), from 8 px after the group box
         // (it ends at 462) to the window's edge (562): where it needs more, the window grows by it
@@ -2525,7 +2510,7 @@ impl FileInfo {
         // open at once (#1741), each with its own.
         let nth = self.nth;
         let own = |base: &str| nth.id(base);
-        let lay = FileInfoLayout::desktop(wide, cx, dy, ey);
+        let lay = FileInfoLayout::desktop(wide, cx, dy).with_extract_row(ey);
         let out = if crate::app::phone::active(ctx) {
             self.phone_window(ctx, nth, &mut open_zip)
         } else {
@@ -2678,49 +2663,7 @@ impl FileInfo {
                     // Greyed as IDM shows it, and still copyable.
                     winui::copyable(ui, folder_rc, "remembered-folder", &folder, false);
 
-                    if ey > 0.0 {
-                        winui::checkbox(
-                            ui,
-                            o + vec2(96.0, 152.0),
-                            &mut self.extract_auto,
-                            // i18n: Download File Info: a check box, ticked to extract the archive when it has downloaded
-                            crate::i18n::t("Extract when done"),
-                            true,
-                        );
-                        let on = self.extract_auto;
-                        winui::edit(
-                            ui,
-                            r(o, 250.0, 148.0, 176.0, 23.0),
-                            &mut self.extract_to,
-                            on,
-                            false,
-                        );
-                        // i18n: Download File Info: the title of the window, and the tooltip of the button, that pick the folder to extract to
-                        let title = crate::i18n::t("Choose the folder to extract to");
-                        let kind = if on {
-                            ButtonKind::Normal
-                        } else {
-                            ButtonKind::Disabled
-                        };
-                        if winui::button(
-                            ui,
-                            r(o, 432.0, 148.0, 30.0, 23.0),
-                            "...",
-                            kind,
-                            false,
-                            None,
-                        )
-                        .on_hover_text(title)
-                        .clicked()
-                        {
-                            winui::start_pick(ui.ctx(), "dfi-extract-to", move || {
-                                crate::winui::file_dialog(title).pick_folder()
-                            });
-                        }
-                        if let Some(dir) = winui::picked(ui.ctx(), "dfi-extract-to") {
-                            self.extract_to = dir.display().to_string();
-                        }
-                    }
+                    self.draw_extract_row(ui, o);
 
                     // i18n: noun: label before a free-text box describing the file
                     lay.description_label
@@ -3422,8 +3365,7 @@ impl LabelAt {
 
 /// Where Download File Info's parts are, from its client's top left: the desktop's window
 /// (IDM's, client 570 × 234 and wider for a long Preview), or on a phone one column as wide as
-/// the screen (phone.rs). `dy`: the "Download through" row's height, when it shows (and, with `ey`,
-/// the extract row's, which `dy` also holds).
+/// the screen (phone.rs). `dy`: the "Download through" row's height, when it shows.
 struct FileInfoLayout {
     client: [f32; 2],
     url_label: LabelAt,
@@ -3456,7 +3398,7 @@ struct FileInfoLayout {
 }
 
 impl FileInfoLayout {
-    fn desktop(wide: f32, cx: f32, dy: f32, ey: f32) -> Self {
+    fn desktop(wide: f32, cx: f32, dy: f32) -> Self {
         let o = Pos2::ZERO;
         let label = |x, y| LabelAt { x, y, right: true };
         FileInfoLayout {
@@ -3472,9 +3414,9 @@ impl FileInfoLayout {
             group: Some(r(o, 96.0, 97.0, 366.0, 45.0)),
             remember: vec2(104.0, 90.0),
             folder: r(o, 104.0, 112.0, 348.0, 23.0),
-            description_label: label(87.0, 161.0 + ey),
-            description: r(o, 96.0, 148.0 + ey, 366.0, 23.0),
-            through: vec2(96.0, 186.0 + ey),
+            description_label: label(87.0, 161.0),
+            description: r(o, 96.0, 148.0, 366.0, 23.0),
+            through: vec2(96.0, 186.0),
             server_label: label(88.0, 193.0 + dy),
             server: egui::pos2(96.0, 193.0 + dy),
             right: 462.0,
