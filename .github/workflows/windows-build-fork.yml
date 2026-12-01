@@ -1,0 +1,94 @@
+# The fork's own Windows build (x64 only), manual: Actions -> Windows build (fork) -> Run workflow.
+# A file of its own so the fork never edits upstream's workflows (ci.yml, release.yml, ...): those
+# stay byte-identical to upstream and are disabled on the fork in GitHub's Actions settings
+# (gh workflow disable), so syncing with upstream never conflicts here.
+# Same steps as release.yml's windows job for x64: tests, installer and portable zip, smoke test.
+name: Windows build (fork)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run cargo test --workspace first (about 45 minutes cold)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  geo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: IP-to-country table
+        run: python3 tools/geo/build.py --release
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: geo-data
+          path: crates/geo/data/*
+          retention-days: 7
+
+  windows:
+    name: windows-x64
+    needs: geo
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: geo-data
+          path: crates/geo/data
+
+      - name: Toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add $env:TARGET
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: fork-${{ runner.os }}-x64-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: fork-${{ runner.os }}-x64-cargo-
+
+      - name: NASM
+        uses: ./.github/actions/nasm
+
+      - name: Tests
+        if: inputs.run_tests
+        run: cargo test --workspace --target $env:TARGET
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Installer and portable zip
+        shell: pwsh
+        run: ./tools/installer/build.ps1 -Arch x64
+
+      - name: Smoke test
+        run: python tools/installer/smoke.py target/$env:TARGET/release x64
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: target/dist/*

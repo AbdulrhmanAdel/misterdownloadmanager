@@ -9,8 +9,27 @@ name: CI
 # Pushes to main only: a pull request's branch is tested once as the pull request (a bare push:
 # ran everything twice), and a release tag's commit was already tested on main.
 # A change to the website or the docs alone builds nothing here (the app embeds none of it; the
-# Website workflow builds the site). The app's own catalogs, i18n/*.tsv, still run everything.
+# Website workflow builds the site; tools/contributors.py feeds only the site and the release
+# notes). The app's own catalogs, i18n/*.tsv, still run everything.
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "website/**"
+      - "tools/website/**"
+      - "tools/contributors.py"
+      - "i18n/site/**"
+      - "docs/**"
+      - "**/*.md"
+  pull_request:
+    paths-ignore:
+      - "website/**"
+      - "tools/website/**"
+      - "tools/contributors.py"
+      - "i18n/site/**"
+      - "docs/**"
+      - "**/*.md"
+  # Actions -> CI -> Run workflow: every processor, on any branch.
   workflow_dispatch:
 
 # A newer commit on a pull request makes its older run moot: cancel it (main runs to the end).
@@ -34,11 +53,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # This fork: Windows x64 and Linux x64 only (upstream also runs macOS, Windows on ARM,
-        # Linux on ARM and 32-bit Windows).
-        include:
-          - os: windows-latest
-          - os: ubuntu-latest
+        # x64 on pull requests; with Windows on ARM, Linux on ARM and 32-bit Windows on main and
+        # by hand.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"windows-latest"},{"os":"ubuntu-latest"},{"os":"macos-latest","experimental":true}]' || '[{"os":"windows-latest"},{"os":"ubuntu-latest"},{"os":"macos-latest","experimental":true},{"os":"windows-11-arm","name":"windows-arm64"},{"os":"ubuntu-24.04-arm","name":"linux-arm64"},{"os":"windows-latest","name":"windows-x86","target":"i686-pc-windows-msvc"}]') }}
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.experimental == true }}
     # A cold build takes about 10 minutes; a hung runner (apt-get once hung for hours) is cut off
