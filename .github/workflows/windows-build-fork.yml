@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       run_tests:
-        description: "Run cargo test --workspace first (about 45 minutes cold)"
+        description: "Run cargo test --workspace first (about 45 minutes cold; upstream already runs them)"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
